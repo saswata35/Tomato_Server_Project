@@ -4,6 +4,13 @@ A high-concurrency, real-time food delivery dispatch and tracking backend built 
 
 Designed for strict consistency under load, Tomato Live features atomic `FOR UPDATE` dispatch locking, Redis GEO spatial indexing, Server-Sent Events (SSE) live tracking, HMAC-SHA256 verified payment webhooks, idempotent order creation, and a grounded AI support endpoint—plus **three production-grade bonus features**: Redis-backed rate limiting, surge-aware dynamic dispatch radius, and route batching.
 
+## Live Deployment
+
+* **Base URL:** `https://tomato-server-project.onrender.com`
+* **Swagger Docs:** `https://tomato-server-project.onrender.com/docs`
+* **Health Check:** `https://tomato-server-project.onrender.com/health`
+
+
 ---
 
 ## Table of Contents
