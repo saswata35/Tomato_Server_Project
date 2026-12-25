@@ -3,8 +3,13 @@ import { config } from "./config.js";
 
 const { Pool } = pg;
 
+const isLocalDb =
+  config.databaseUrl.includes("localhost") ||
+  config.databaseUrl.includes("127.0.0.1");
+
 export const pool = new Pool({
   connectionString: config.databaseUrl,
+  ssl: isLocalDb ? false : { rejectUnauthorized: false },
   max: 30,
   idleTimeoutMillis: 30_000,
 });
