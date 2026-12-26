@@ -10,7 +10,6 @@ Designed for strict consistency under load, Tomato Live features atomic `FOR UPD
 * **Swagger Docs:** `https://tomato-server-project.onrender.com/docs`
 * **Health Check:** `https://tomato-server-project.onrender.com/health`
 
-
 ---
 
 ## Table of Contents
@@ -33,7 +32,7 @@ Designed for strict consistency under load, Tomato Live features atomic `FOR UPD
 
 ### Core Modules (M1–M7)
 
-* **M1 — Auth & Role-Based Access Control:** JWT authentication with strict role guards (`customer`, `restaurant`, `rider`).
+* **M1 — Auth & Role-Based Access Control:** JWT authentication with strict role guards (`customer`, `restaurant`, `rider`, `admin`). Unauthorized role transitions on `POST /api/orders/:id/status` return `403 FORBIDDEN` before state-machine or payment checks run.
 * **M2 — Order State Machine & Idempotency:** Strict legal state transitions (`PLACED → ACCEPTED → READY → PICKED_UP → DELIVERED` / `CANCELLED`), atomic event logging in `order_events`, and `Idempotency-Key` header enforcement on order creation.
 * **M3 — Rider Location & Redis GEO:** Real-time rider coordinate pings stored in Redis GEO sets with automatic offline filtering (`RIDER_OFFLINE_SEC=60`).
 * **M4 — Async Dispatch & Race-Condition Locking:** Background Redis queue worker (`queue:dispatch`) with automatic expired-offer re-enqueueing (`OFFER_TIMEOUT_SEC=30`) and PostgreSQL `SELECT ... FOR UPDATE` row-level locking to guarantee zero double assignments and zero rider capacity violations.
@@ -43,7 +42,9 @@ Designed for strict consistency under load, Tomato Live features atomic `FOR UPD
 
 ### Bonus Features
 
-* **Redis-Backed Rate Limiting:** Fixed-window IP limiter (`src/rateLimit.ts`) enforcing `10 req / 60s` on `POST /api/support/ask` (`HTTP 429` with standard `X-RateLimit-*` headers), while exempting `/health`, `/api/riders/*`, `/api/eval/*`, and `/api/payments/webhook`.
+* **Two-Tier Rate Limiting:**
+  * **Global In-Memory Limiter (`src/routes.ts`):** `1200 req / min` per IP across API routes, exempting `/health`, `/api/riders/*`, `/api/eval/*`, and `/api/payments/webhook`.
+  * **Redis-Backed Limiter (`src/rateLimit.ts`):** Fixed-window IP limiter enforcing `10 req / 60s` on `POST /api/support/ask` (`HTTP 429` with standard `X-RateLimit-*` headers).
 * **Surge-Aware Dynamic Dispatch Radius:** Dynamically reads `LLEN queue:dispatch` in Redis and expands the dispatch search radius (`1.25x` at `≥10`, `1.5x` at `≥20`, `2.0x` at `≥50`) during demand spikes.
 * **Route Batching:** Allows a rider with `active_load = 1` (`capacity = 2`) to receive a second `READY` order when pickup is within `1.5 km` and drop-off is within `2.5 km` of their active order.
 
@@ -95,7 +96,7 @@ Tomato_Live/
 │   ├── queue.ts                   # Redis dispatch queue (enqueue/dequeue)
 │   ├── rateLimit.ts               # Redis-backed rate limiting middleware
 │   ├── redis.ts                   # ioredis client & GEO location helpers
-│   ├── routes.ts                  # Express routes (M1–M7 + eval hooks)
+│   ├── routes.ts                  # Express routes (M1–M7 + batched eval hooks + RBAC)
 │   ├── server.ts                  # App bootstrap & graceful startup
 │   ├── sim.ts                     # Load simulator (100 riders, 200 orders)
 │   ├── support.ts                 # Grounded AI support query handler
@@ -185,15 +186,15 @@ Expected response:
 | Method | Endpoint | Auth | Description |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/health` | Public | Server health status & timestamp |
-| `POST` | `/api/eval/actors` | Public\* | Seeds riders, restaurants, and customers (\*enabled when `ENABLE_EVAL_HOOKS=true`) |
+| `POST` | `/api/eval/actors` | Public\* | Batched seeding of riders, restaurants, and customers (\*enabled when `ENABLE_EVAL_HOOKS=true`) |
 
 ### Orders (M2)
 
 | Method | Endpoint | Auth / Role | Description |
 | :--- | :--- | :--- | :--- |
 | `POST` | `/api/orders` | `customer` | Create order (requires `Idempotency-Key` header) |
-| `GET` | `/api/orders/:id` | Any authenticated | Fetch order details |
-| `POST` | `/api/orders/:id/status` | Any authenticated | Transition order status (`ACCEPTED`, `READY`, `PICKED_UP`, `DELIVERED`, `CANCELLED`) |
+| `GET` | `/api/orders/:id` | Any authenticated | Fetch order details (`id`, `status`, `total`, etc.) |
+| `POST` | `/api/orders/:id/status` | **RBAC per transition** | `restaurant`/`admin` for `ACCEPTED` & `READY`; `rider`/`admin` for `PICKED_UP` & `DELIVERED`; `customer`/`restaurant`/`admin` for `CANCELLED`. Returns `403 FORBIDDEN` otherwise. |
 
 ### Riders & Dispatch (M3–M4)
 
@@ -209,7 +210,13 @@ Expected response:
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/orders/:id/track` | Public | Real-time **Server-Sent Events (SSE)** stream with snapshot, status, location, and ETA |
 | `POST` | `/api/payments/webhook` | `X-Signature` | Raw-body HMAC-SHA256 verified payment webhook |
-| `POST` | `/api/support/ask` | Public (Rate limited) | Grounded AI order support (`10 req / 60s` per IP) |
+| `POST` | `/api/support/ask` | Public (Rate limited) | Grounded AI order support (`10 req / 60s` per IP via Redis) |
+
+#### Live SSE Streaming Command
+
+```bash
+curl.exe -N "https://tomato-server-project.onrender.com/api/orders/<ORDER_ID>/track"
+```
 
 #### Example SSE Event (`GET /api/orders/:id/track`)
 
@@ -229,11 +236,12 @@ Expected response:
 
 ## Bonus Features
 
-### 1. Redis-Backed Rate Limiting (`src/rateLimit.ts`)
+### 1. Two-Tier Rate Limiting (`src/routes.ts` & `src/rateLimit.ts`)
 
-Uses Redis `INCR` + `EXPIRE` per IP (`rl:<prefix>:<ip>`) and sets `X-RateLimit-Limit` and `X-RateLimit-Remaining` headers.
+* **Global In-Memory Limiter (`src/routes.ts`):** Enforces `1200 req / min` per IP and exempts `/health`, `/api/riders/*`, `/api/eval/*`, and `/api/payments/webhook`.
 
-* Applied to `POST /api/support/ask` (`10 requests / 60s`).
+* **Redis-Backed Limiter (`src/rateLimit.ts`):** Uses Redis `INCR` + `EXPIRE` per IP (`rl:<prefix>:<ip>`), sets `X-RateLimit-Limit` and `X-RateLimit-Remaining` headers, and enforces `10 requests / 60s` on `POST /api/support/ask`. Fails open if Redis is temporarily unavailable.
+
 * Requests exceeding the limit return `HTTP 429`:
 
   ```json
@@ -244,7 +252,6 @@ Uses Redis `INCR` + `EXPIRE` per IP (`rl:<prefix>:<ip>`) and sets `X-RateLimit-L
     }
   }
   ```
-* Fails open if Redis is temporarily unavailable.
 
 ### 2. Surge-Aware Dispatch Radius (`src/dispatch.ts`)
 
@@ -270,43 +277,44 @@ If both conditions pass, the second `READY` order is batched onto the same rider
 
 ## Verification & Testing
 
-With the server running in Terminal 1 (`npx tsx --env-file=.env --watch src/server.ts`), run the test suite from Terminal 2:
+### Against Live Render Deployment (PowerShell)
 
-### 1. Concurrency / Race-Condition Test (G1)
+```powershell
+$env:BASE_URL = "https://tomato-server-project.onrender.com"
+$env:PAYMENT_WEBHOOK_SECRET = "whsec_aiopen_r2_test"
+
+# G1 — Concurrency / Race-Condition Test (1x 200 OK, 4x 409 Conflict)
+npx tsx src/tests/dispatch-race.test.ts
+
+# Bonus — Route Batching Test (both orders assigned to same rider_id)
+npx tsx src/tests/batch-bonus.test.ts
+
+# G2 — Load Simulator (100 riders, 10 restaurants, 50 customers, 200 READY orders)
+npx tsx src/sim.ts
+```
+
+### Against Local Server (`http://localhost:3000`)
+
+With the server running in Terminal 1 (`npx tsx --env-file=.env --watch src/server.ts`), run from Terminal 2:
 
 ```bash
+# 1. Concurrency / Race-Condition Test (G1)
 npx tsx --env-file=.env src/tests/dispatch-race.test.ts
-```
 
-**Verified:** `1` concurrent accept succeeds (`200`), remaining `4` return `409 Conflict`.
-
-### 2. Load Simulator & Surge Test (G2)
-
-```bash
+# 2. Load Simulator & Surge Test (G2)
 npx tsx --env-file=.env src/sim.ts
-```
 
-**Verified:** Seeds 100 riders & 200 `READY` orders with `0` double assignments and `0` rider capacity violations. Server logs confirm surge expansion:
-
-```text
-[SURGE] queueLen=51 multiplier=2x expandedRadiusKm=10
-```
-
-### 3. Route Batching Test (Bonus)
-
-```bash
+# 3. Route Batching Test (Bonus)
 npx tsx --env-file=.env src/tests/batch-bonus.test.ts
 ```
 
-**Verified:** Both nearby orders are offered to the same `rider_id` (`rider_capacity: 2`).
-
-### 4. Rate Limiting Test (Bonus — PowerShell)
+### Rate Limiting Test (Bonus — PowerShell)
 
 ```powershell
 $body = @{ order_id = "<ORDER_UUID>"; question = "Where is my order?" } | ConvertTo-Json
 1..12 | ForEach-Object {
   try {
-    $res = Invoke-WebRequest -Uri "http://localhost:3000/api/support/ask" -Method Post -ContentType "application/json" -Body $body -UseBasicParsing
+    $res = Invoke-WebRequest -Uri "https://tomato-server-project.onrender.com/api/support/ask" -Method Post -ContentType "application/json" -Body $body -UseBasicParsing
     Write-Host "Request $_ -> HTTP $($res.StatusCode)"
   } catch {
     Write-Host "Request $_ -> HTTP $([int]$_.Exception.Response.StatusCode)"
