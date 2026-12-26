@@ -17,6 +17,11 @@ app.use(
   })
 );
 
+app.get("/", (_req, res) => {
+  res.redirect("/docs");
+});
+
+
 app.get("/health", (_req, res) => {
   res.status(200).json({ status: "ok", timestamp: new Date().toISOString() });
 });
