@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-const BASE = "http://localhost:3000";
+const BASE = process.env.BASE_URL ?? "http://localhost:3000";
 const SECRET = process.env.PAYMENT_WEBHOOK_SECRET ?? "whsec_aiopen_r2_test";
 const LAT = 20.0 + Math.random() * 5;
 const LNG = 80.0 + Math.random() * 5;

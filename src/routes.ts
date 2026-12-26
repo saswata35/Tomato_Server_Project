@@ -86,37 +86,68 @@ if (config.enableEvalHooks) {
       const restaurants: Array<{ id: string; token: string }> = [];
       const customers: Array<{ id: string; token: string }> = [];
 
-      for (let i = 0; i < body.riders; i++) {
-        const lat = body.near.lat + (Math.random() - 0.5) * 0.01;
-        const lng = body.near.lng + (Math.random() - 0.5) * 0.01;
+      if (body.riders > 0) {
+        const names: string[] = [];
+        const lats: number[] = [];
+        const lngs: number[] = [];
+        for (let i = 0; i < body.riders; i++) {
+          names.push(`Rider-${i + 1}`);
+          lats.push(body.near.lat + (Math.random() - 0.5) * 0.01);
+          lngs.push(body.near.lng + (Math.random() - 0.5) * 0.01);
+        }
         const r = await pool.query(
           `INSERT INTO actors (role, name, lat, lng, capacity, last_seen_at)
-           VALUES ('rider', $1, $2, $3, $4, now()) RETURNING id, capacity`,
-          [`Rider-${i + 1}`, lat, lng, body.rider_capacity]
+           SELECT 'rider', n, lat, lng, $4, now()
+           FROM unnest($1::text[], $2::double precision[], $3::double precision[]) AS t(n, lat, lng)
+           RETURNING id, lat, lng, capacity`,
+          [names, lats, lngs, body.rider_capacity]
         );
-        const row = r.rows[0];
-        await setRiderLocation(row.id, lat, lng);
-        riders.push({ id: row.id, token: signToken(row.id, "rider"), capacity: row.capacity });
+        await Promise.all(r.rows.map((row) => setRiderLocation(row.id, row.lat, row.lng)));
+        for (const row of r.rows) {
+          riders.push({ id: row.id, token: signToken(row.id, "rider"), capacity: row.capacity });
+        }
       }
 
-      for (let i = 0; i < body.restaurants; i++) {
-        const lat = body.near.lat + (Math.random() - 0.5) * 0.005;
-        const lng = body.near.lng + (Math.random() - 0.5) * 0.005;
+      if (body.restaurants > 0) {
+        const names: string[] = [];
+        const lats: number[] = [];
+        const lngs: number[] = [];
+        for (let i = 0; i < body.restaurants; i++) {
+          names.push(`Restaurant-${i + 1}`);
+          lats.push(body.near.lat + (Math.random() - 0.5) * 0.005);
+          lngs.push(body.near.lng + (Math.random() - 0.5) * 0.005);
+        }
         const r = await pool.query(
-          `INSERT INTO actors (role, name, lat, lng) VALUES ('restaurant', $1, $2, $3) RETURNING id`,
-          [`Restaurant-${i + 1}`, lat, lng]
+          `INSERT INTO actors (role, name, lat, lng)
+           SELECT 'restaurant', n, lat, lng
+           FROM unnest($1::text[], $2::double precision[], $3::double precision[]) AS t(n, lat, lng)
+           RETURNING id`,
+          [names, lats, lngs]
         );
-        restaurants.push({ id: r.rows[0].id, token: signToken(r.rows[0].id, "restaurant") });
+        for (const row of r.rows) {
+          restaurants.push({ id: row.id, token: signToken(row.id, "restaurant") });
+        }
       }
 
-      for (let i = 0; i < body.customers; i++) {
-        const lat = body.near.lat + (Math.random() - 0.5) * 0.015;
-        const lng = body.near.lng + (Math.random() - 0.5) * 0.015;
+      if (body.customers > 0) {
+        const names: string[] = [];
+        const lats: number[] = [];
+        const lngs: number[] = [];
+        for (let i = 0; i < body.customers; i++) {
+          names.push(`Customer-${i + 1}`);
+          lats.push(body.near.lat + (Math.random() - 0.5) * 0.015);
+          lngs.push(body.near.lng + (Math.random() - 0.5) * 0.015);
+        }
         const r = await pool.query(
-          `INSERT INTO actors (role, name, lat, lng) VALUES ('customer', $1, $2, $3) RETURNING id`,
-          [`Customer-${i + 1}`, lat, lng]
+          `INSERT INTO actors (role, name, lat, lng)
+           SELECT 'customer', n, lat, lng
+           FROM unnest($1::text[], $2::double precision[], $3::double precision[]) AS t(n, lat, lng)
+           RETURNING id`,
+          [names, lats, lngs]
         );
-        customers.push({ id: r.rows[0].id, token: signToken(r.rows[0].id, "customer") });
+        for (const row of r.rows) {
+          customers.push({ id: row.id, token: signToken(row.id, "customer") });
+        }
       }
 
       res.status(201).json({ riders, restaurants, customers });

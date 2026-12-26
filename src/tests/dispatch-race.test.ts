@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 
 const BASE_URL = process.env.BASE_URL ?? "http://localhost:3000";
 
@@ -13,12 +14,15 @@ async function jsonPost(path: string, body: unknown, headers: Record<string, str
 }
 
 async function run() {
+  const lat = 20.0 + Math.random() * 5;
+  const lng = 80.0 + Math.random() * 5;
+
   console.log("1. Seeding actors...");
   const seedRes = await jsonPost("/api/eval/actors", {
     riders: 2,
     restaurants: 1,
     customers: 1,
-    near: { lat: 12.9716, lng: 77.5946 },
+    near: { lat, lng },
     rider_capacity: 1,
   });
   assert.equal(seedRes.status, 201, `Expected 201 from /api/eval/actors, got ${seedRes.status}`);
@@ -26,14 +30,17 @@ async function run() {
   const { riders, restaurants, customers } = seedRes.data;
   const custToken = customers[0].token;
   const restId = restaurants[0].id;
-  const rider = riders[0];
+  const restToken = restaurants[0].token;
 
-  // Ping rider location so it is online in Redis GEO
-  await jsonPost(
-    `/api/riders/${rider.id}/location`,
-    { lat: 12.9716, lng: 77.5946 },
-    { Authorization: `Bearer ${rider.token}` }
-  );
+  // Ping both riders at isolated coordinates so they are online in Redis GEO
+  for (const r of riders) {
+    const locRes = await jsonPost(
+      `/api/riders/${r.id}/location`,
+      { lat, lng },
+      { Authorization: `Bearer ${r.token}` }
+    );
+    assert.equal(locRes.status, 200, `Expected 200 from location ping, got ${locRes.status}`);
+  }
 
   // Create order
   const orderRes = await jsonPost(
@@ -42,7 +49,7 @@ async function run() {
       restaurant_id: restId,
       items: [{ name: "Race Test Dish", qty: 1, price_paise: 15000 }],
       total: 150,
-      drop: { lat: 12.975, lng: 77.599 },
+      drop: { lat: lat + 0.004, lng: lng + 0.004 },
     },
     {
       Authorization: `Bearer ${custToken}`,
@@ -53,7 +60,6 @@ async function run() {
   const orderId = orderRes.data.id;
 
   // Send signed webhook
-  const crypto = await import("node:crypto");
   const secret = process.env.PAYMENT_WEBHOOK_SECRET ?? "whsec_aiopen_r2_test";
   const ts = Math.floor(Date.now() / 1000);
   const whBody = JSON.stringify({
@@ -71,41 +77,49 @@ async function run() {
     },
     body: whBody,
   });
-  assert.equal(whRes.status, 200, "Webhook should return 200");
+  assert.equal(whRes.status, 200, `Webhook should return 200, got ${whRes.status}`);
 
-  // Transition to READY
-  await jsonPost(
+  // Transition to ACCEPTED and READY using restaurant token
+  const acceptRes = await jsonPost(
     `/api/orders/${orderId}/status`,
     { status: "ACCEPTED" },
-    { Authorization: `Bearer ${custToken}` }
+    { Authorization: `Bearer ${restToken}` }
   );
-  await jsonPost(
+  assert.equal(acceptRes.status, 200, `Expected 200 for ACCEPTED, got ${acceptRes.status}`);
+
+  const readyRes = await jsonPost(
     `/api/orders/${orderId}/status`,
     { status: "READY" },
-    { Authorization: `Bearer ${custToken}` }
+    { Authorization: `Bearer ${restToken}` }
   );
+  assert.equal(readyRes.status, 200, `Expected 200 for READY, got ${readyRes.status}`);
 
-  // Wait for dispatch worker to generate offer
+  // Wait up to 10s for dispatch worker to generate an offer for either seeded rider
   let matchedOfferId: string | null = null;
-  for (let i = 0; i < 10; i++) {
+  let winningRider = riders[0];
+  for (let i = 0; i < 20; i++) {
     await new Promise((r) => setTimeout(r, 500));
-    const offersRes = await fetch(`${BASE_URL}/api/riders/${rider.id}/offers`);
-    const offersData = await offersRes.json();
-    const match = (offersData.offers ?? []).find((o: any) => o.order_id === orderId);
-    if (match) {
-      matchedOfferId = match.offer_id;
-      break;
+    for (const r of riders) {
+      const offersRes = await fetch(`${BASE_URL}/api/riders/${r.id}/offers`);
+      const offersData = await offersRes.json();
+      const match = (offersData.offers ?? []).find((o: any) => o.order_id === orderId);
+      if (match) {
+        matchedOfferId = match.offer_id;
+        winningRider = r;
+        break;
+      }
     }
+    if (matchedOfferId) break;
   }
-  assert.ok(matchedOfferId, `Expected an offer for rider ${rider.id} on order ${orderId}`);
+  assert.ok(matchedOfferId, `Expected an offer for a seeded rider on order ${orderId}`);
 
   // Fire 5 parallel accept attempts on the exact same offer
   console.log("2. Firing 5 concurrent accept requests...");
   const results = await Promise.all(
     Array.from({ length: 5 }, () =>
-      fetch(`${BASE_URL}/api/riders/${rider.id}/offers/${matchedOfferId}/accept`, {
+      fetch(`${BASE_URL}/api/riders/${winningRider.id}/offers/${matchedOfferId}/accept`, {
         method: "POST",
-        headers: { Authorization: `Bearer ${rider.token}` },
+        headers: { Authorization: `Bearer ${winningRider.token}` },
       })
     )
   );
@@ -121,7 +135,7 @@ async function run() {
     headers: { Authorization: `Bearer ${custToken}` },
   });
   const verifyOrder = await verifyRes.json();
-  assert.equal(verifyOrder.rider_id, rider.id, "Order rider_id must match winning rider");
+  assert.equal(verifyOrder.rider_id, winningRider.id, "Order rider_id must match winning rider");
 
   console.log("PASS: 1 accept succeeded, 4 returned 409, rider_id persisted.");
 }
