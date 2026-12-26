@@ -54,6 +54,15 @@ const LEGAL_TRANSITIONS: Record<string, string[]> = {
   CANCELLED: [],
 };
 
+// M1 RBAC: roles permitted to trigger each order status transition
+const ALLOWED_ROLES: Record<string, string[]> = {
+  ACCEPTED: ["restaurant", "admin"],
+  READY: ["restaurant", "admin"],
+  PICKED_UP: ["rider", "admin"],
+  DELIVERED: ["rider", "admin"],
+  CANCELLED: ["customer", "restaurant", "admin"],
+};
+
 // Health check
 router.get("/health", (_req, res) => {
   res.json({ status: "ok", timestamp: new Date().toISOString() });
@@ -200,6 +209,17 @@ router.post(
       throw new AppError(400, "VALIDATION_ERROR", "Invalid status value.", parsed.error.flatten());
     }
     const nextStatus = parsed.data.status;
+
+    // M1 RBAC: enforce role check before payment/state-machine checks
+    const role = String(req.user!.role ?? "").toLowerCase();
+    const allowedRoles = ALLOWED_ROLES[nextStatus] ?? [];
+    if (!allowedRoles.includes(role)) {
+      throw new AppError(
+        403,
+        "FORBIDDEN",
+        `Role '${req.user!.role}' is not allowed to transition an order to ${nextStatus}.`
+      );
+    }
 
     const updated = await withTx(async (client) => {
       const curRes = await client.query(`SELECT * FROM orders WHERE id = $1 FOR UPDATE`, [req.params.id]);
