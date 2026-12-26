@@ -21,7 +21,6 @@ app.get("/", (_req, res) => {
   res.redirect("/docs");
 });
 
-
 app.get("/health", (_req, res) => {
   res.status(200).json({ status: "ok", timestamp: new Date().toISOString() });
 });
@@ -154,6 +153,7 @@ const openapiSpec = {
         },
         responses: {
           "200": { description: "Order status updated" },
+          "403": { description: "Forbidden (role not allowed for transition)" },
           "409": { description: "Illegal transition or payment required" },
         },
       },
@@ -304,7 +304,20 @@ const openapiSpec = {
   },
 };
 
-app.use("/docs", swaggerUi.serve, swaggerUi.setup(openapiSpec));
+const SWAGGER_CDN = "https://cdn.jsdelivr.net/npm/swagger-ui@5.36.0/dist";
+
+app.use(
+  "/docs",
+  swaggerUi.serve,
+  swaggerUi.setup(openapiSpec, {
+    customCssUrl: `${SWAGGER_CDN}/swagger-ui.css`,
+    customJs: [
+      `${SWAGGER_CDN}/swagger-ui-bundle.js`,
+      `${SWAGGER_CDN}/swagger-ui-standalone-preset.js`,
+    ],
+  })
+);
+
 app.use(router);
 app.use(errorHandler);
 
@@ -325,7 +338,11 @@ async function bootstrap() {
   process.on("SIGTERM", shutdown);
 }
 
-bootstrap().catch((err) => {
-  console.error("Failed to start server:", err);
-  process.exit(1);
-});
+if (!process.env.VERCEL) {
+  bootstrap().catch((err) => {
+    console.error("Failed to start server:", err);
+    process.exit(1);
+  });
+}
+
+export default app;
