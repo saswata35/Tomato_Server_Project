@@ -2,15 +2,18 @@ import { Redis } from "ioredis";
 import { config } from "./config.js";
 
 export const redis = new Redis(config.redisUrl, {
-  maxRetriesPerRequest: 3,
+  maxRetriesPerRequest: null,
+  enableReadyCheck: false,
 });
 
 export const pubRedis = new Redis(config.redisUrl, {
-  maxRetriesPerRequest: 3,
+  maxRetriesPerRequest: null,
+  enableReadyCheck: false,
 });
 
 export const subRedis = new Redis(config.redisUrl, {
-  maxRetriesPerRequest: 3,
+  maxRetriesPerRequest: null,
+  enableReadyCheck: false,
 });
 
 export const GEO_KEY = "riders:geo";
