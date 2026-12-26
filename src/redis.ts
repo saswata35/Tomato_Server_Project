@@ -1,20 +1,26 @@
-import { Redis } from "ioredis";
+import { Redis, type RedisOptions } from "ioredis";
 import { config } from "./config.js";
 
-export const redis = new Redis(config.redisUrl, {
+const redisOptions: RedisOptions = {
   maxRetriesPerRequest: null,
   enableReadyCheck: false,
-});
+  keepAlive: 10000,
+  ...(config.redisUrl.startsWith("rediss://") ? { tls: {} } : {}),
+};
 
-export const pubRedis = new Redis(config.redisUrl, {
-  maxRetriesPerRequest: null,
-  enableReadyCheck: false,
-});
+export const redis = new Redis(config.redisUrl, redisOptions);
+export const pubRedis = new Redis(config.redisUrl, redisOptions);
+export const subRedis = new Redis(config.redisUrl, redisOptions);
 
-export const subRedis = new Redis(config.redisUrl, {
-  maxRetriesPerRequest: null,
-  enableReadyCheck: false,
-});
+for (const [name, client] of [
+  ["redis", redis],
+  ["pubRedis", pubRedis],
+  ["subRedis", subRedis],
+] as const) {
+  client.on("error", (err) => {
+    console.error(`[${name}] Redis error:`, err.message);
+  });
+}
 
 export const GEO_KEY = "riders:geo";
 export const DISPATCH_QUEUE_KEY = "queue:dispatch";
